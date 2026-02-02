@@ -1,0 +1,186 @@
+import { useContext, useState, useEffect } from "react";
+import { Context } from "../../context/useContext";
+import { BASE_URL_IMG } from "../../service/api";
+import { Link } from "react-router-dom";
+import "./cart.css";
+
+const Cart = () => {
+  const { cartItems, removeFromCart, increaseCartQuantity, decreaseCartQuantity } = useContext(Context);
+  const [telegramId, setTelegramId] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [totals, setTotals] = useState({ totalUSD: 0, totalSom: 0 });
+  const [usdRate, setUsdRate] = useState(0);
+
+  // 🖼️ Image
+  const getImageUrl = (img) => {
+    if (!img) return "/no-image.png";
+    if (img.startsWith("http") || img.startsWith("blob:")) return img;
+    const cleanBase = BASE_URL_IMG.endsWith("/") ? BASE_URL_IMG.slice(0, -1) : BASE_URL_IMG;
+    const cleanImg = img.startsWith("/") ? img : `/${img}`;
+    return `${cleanBase}${cleanImg}`;
+  };
+
+  // ✅ Kursni olish va summa hisoblash (useEffect ishlatish kerak edi!)
+  useEffect(() => {
+    const calculateTotals = async () => {
+      try {
+        // Backend bilan bir xil kurs olish
+        const res = await fetch("https://cbu.uz/uz/arkhiv-kursov-valyut/json/");
+        const data = await res.json();
+        const usd = data.find((c) => c.Ccy === "USD");
+        const rate = Number(usd.Rate);
+        setUsdRate(rate);
+
+        // Backend bilan bir xil mantiq
+        let totalUSD = 0;
+        let totalSom = 0;
+
+        cartItems.forEach((item) => {
+          const sum = item.price * item.cartQuantity;
+
+          if (item.currency === "$" || item.currency === "USD") {
+            totalUSD += sum;
+            totalSom += sum * rate;
+          } else if (item.currency === "UZS" || item.currency === "so'm") {
+            totalSom += sum;
+            totalUSD += sum / rate;
+          }
+        });
+
+        setTotals({ totalUSD, totalSom });
+      } catch (err) {
+        console.error("Kurs olishda xatolik:", err);
+      }
+    };
+
+    calculateTotals();
+  }, [cartItems]); // cartItems o'zgarganda qayta hisoblash
+
+  // 📤 Telegramga yuborish
+  const sendCart = async () => {
+    if (!telegramId.trim()) {
+      alert("❌ Telegram ID kiritish shart!");
+      return;
+    }
+    if (!/^\d+$/.test(telegramId.trim())) {
+      alert("❌ Telegram ID faqat raqamlardan iborat bo'lishi kerak!");
+      return;
+    }
+    if (cartItems.length === 0) {
+      alert("❌ Savat bo'sh!");
+      return;
+    }
+
+    setLoading(true);
+
+    const products = cartItems.map((item) => ({
+      title: item.title,
+      price: item.price,
+      quantity: item.cartQuantity,
+      total: item.price * item.cartQuantity,
+      currency: item.currency,
+      img: getImageUrl(item.img),
+    }));
+
+    try {
+      const res = await fetch("http://localhost:3000/send-cart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          telegramId: telegramId.trim(),
+          products,
+        }),
+      });
+
+      const data = await res.json();
+      if (data.success) {
+        let message = "✅ Buyurtma yuborildi!\n\n";
+        products.forEach((p) => {
+          message += `${p.title}\n`;
+          message += `${p.quantity} × ${p.price} ${p.currency} = ${p.total} ${p.currency}\n\n`;
+        });
+        message += `🧾 JAMI:\n`;
+        message += `${totals.totalUSD.toFixed(2)} $\n`;
+        message += `${Math.round(totals.totalSom).toLocaleString()} so'm`;
+        alert(message);
+        setTelegramId("");
+      } else {
+        alert(data.message || "❌ Xatolik!");
+      }
+    } catch (err) {
+      console.error(err);
+      alert("❌ Server bilan bog'lanishda xatolik!");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (cartItems.length === 0) {
+    return (
+      <div className="empty-cart">
+        <h2>🛒 Savat bo'sh</h2>
+        <p>Hali mahsulot qo'shilmagan</p>
+        <Link to="/products">
+          <button>Mahsulotlarga o'tish</button>
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="cart-container">
+      <h2>🛒 Savat</h2>
+      <div className="cart-items">
+        {cartItems.map((item) => (
+          <div key={item.id} className="cart-item">
+            <img src={getImageUrl(item.img)} alt={item.title} />
+            <div className="cart-item-info">
+              <h3>{item.title}</h3>
+              <p>
+                Boshlang'ich narx: {item.price} {item.currency == "UZS" ? "so'm" : "$"}
+              </p>
+              <p>
+                🧮 Joriy narx:{" "}
+                <strong>
+                  {(item.price * item.cartQuantity).toLocaleString()}{" "}
+                  {item.currency == "UZS" ? "so'm" : "$"}
+                </strong>
+              </p>
+              <div className="quantity-controls">
+                <button onClick={() => decreaseCartQuantity(item.id)}>−</button>
+                <span>{item.cartQuantity}</span>
+                <button onClick={() => increaseCartQuantity(item.id)}>+</button>
+              </div>
+              <button className="remove-btn" onClick={() => removeFromCart(item.id)}>
+                🗑️ O'chirish
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="cart-summary">
+        <h3>Jami:</h3>
+        <p>💵 $ da: {totals.totalUSD.toFixed(2)} $</p>
+        <p>💰 So'mda: {Math.round(totals.totalSom).toLocaleString()} so'm</p>
+        {usdRate > 0 && <p className="exchange-rate">📊 Kurs: 1$ = {usdRate} so'm</p>}
+      </div>
+
+      <div className="telegram-form">
+        <label>📱 Telegram ID</label>
+        <input
+          type="text"
+          value={telegramId}
+          onChange={(e) => setTelegramId(e.target.value)}
+          disabled={loading}
+          placeholder="Masalan: 123456789"
+        />
+        <button onClick={sendCart} disabled={loading}>
+          {loading ? "⏳ Yuborilmoqda..." : "✉️ Adminga yuborish"}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export default Cart;
